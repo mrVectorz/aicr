@@ -918,12 +918,14 @@ For a component with no Helm chart or Kustomize source, the BOM lists the
 `launched` images of every `manifests` entry whose `operatorImage` is among
 the images of the containers and init containers its embedded manifests run.
 The manifests are rendered first with the component's `values.yaml`, as the
-local-format deployers render them, so an image in a branch those values turn
-off does not count and one a value supplies does. An overlay's value
-overrides are not applied, as for a chart's render. A reference anywhere else
-in the manifests, such as one a ConfigMap or an env value holds, or a
-container list in a CustomResourceDefinition's schema default, does not
-count, since it is no evidence the operator runs.
+local-format deployers render them, so an image in a branch those values
+turn off does not count and one a value supplies does. The BOM lists those
+rendered images too, so an operator whose image only a value supplies is in
+it. Only a component with an `images.yaml` needs its manifests to render. An
+overlay's value overrides are not applied, as for a chart's render. A
+reference anywhere else in the manifests, such as one a ConfigMap or an env
+value holds, or a container list in a CustomResourceDefinition's schema
+default, does not count, since it is no evidence the operator runs.
 References compare as written, so `operatorImage` must be spelled as the
 container's `image` spells it. No entry matching is an error, and so is a
 container that runs another tag or digest of a repository an entry's

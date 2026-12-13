@@ -304,7 +304,12 @@ charts:
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := readDeclaredImages(tt.root(t), tt.comp, tt.version, tt.manifests)
+			got, err := readDeclaredImages(tt.root(t), tt.comp, tt.version, func() ([]string, error) {
+				if tt.comp.kind() != kindManifest {
+					t.Error("manifestImages called for a component that is not a manifest component")
+				}
+				return tt.manifests, nil
+			})
 			if tt.wantCode != "" {
 				errorstest.WantError(t, err, tt.wantCode, tt.wantMsg)
 				return
@@ -588,7 +593,7 @@ spec:
 func TestSurveyComponentDeclaredManifestImages(t *testing.T) {
 	tests := []struct {
 		name     string
-		file     string // images.yaml content
+		file     string // images.yaml content, absent when empty
 		operator string // tag of the operator image the manifest deploys
 		manifest string // the whole operator manifest, in place of opManifest at operator, when set
 		values   string // the component's values.yaml, absent when empty
@@ -621,7 +626,14 @@ func TestSurveyComponentDeclaredManifestImages(t *testing.T) {
 				"      containers:\n{{- if .Values.op.legacy }}\n      - name: op\n" +
 				"        image: example.com/op/operator:0.9.0\n{{- else }}\n      - name: op\n" +
 				"        image: {{ .Values.op.image }}\n{{- end }}\n",
-			want: []string{"docker.io/library/alpine:3.10", "example.com/op/operator:0.9.0"}},
+			want: []string{"docker.io/library/alpine:3.10", "example.com/op/operator:0.9.0", "example.com/op/operator:1.0.0"}},
+		{name: "manifest that does not render, with no images.yaml", manifest: "{{ fail \"boom\" }}\n"},
+		{name: "operator image built from the chart name, which is the component name",
+			file: "component: op\nmanifests:\n  - operatorImage: example.com/op/op:1.0.0\n" +
+				"    launched: [{image: docker.io/library/alpine:3.10, source: flag}]\n",
+			manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: op\nspec:\n  template:\n    spec:\n" +
+				"      containers: [{name: op, image: 'example.com/op/{{ .Chart.Name }}:1.0.0'}]\n",
+			want: []string{"docker.io/library/alpine:3.10", "example.com/op/op:1.0.0"}},
 		{name: "manifest that does not render", file: declaredManifestsFixture, manifest: "{{ fail \"boom\" }}\n",
 			wantMsg: "render components/op/manifests/op.yaml"},
 		{name: "values that do not parse", file: declaredManifestsFixture, values: "a: [b\n",
@@ -641,10 +653,12 @@ func TestSurveyComponentDeclaredManifestImages(t *testing.T) {
 					manifest = fmt.Sprintf(opManifest, tt.operator)
 				}
 				files := map[string]string{
-					"components/op/images.yaml":        tt.file,
 					"components/op/manifests/op.yaml":  manifest,
 					"components/op/manifests/README":   "not YAML",
 					"components/op/manifests/crd.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n",
+				}
+				if tt.file != "" {
+					files["components/op/images.yaml"] = tt.file
 				}
 				if tt.values != "" {
 					files["components/op/values.yaml"] = tt.values

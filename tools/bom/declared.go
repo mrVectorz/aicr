@@ -43,14 +43,19 @@ var declaredRequiredComponents = sets.New(bom.LaunchingComponents()...)
 
 // readDeclaredImages returns the launched images that bom.DeclaredImages.LaunchedFor
 // selects in c's images.yaml for c's registry repository, chart and version,
-// or, for a manifest component, for manifestImages, the container images c's
-// embedded manifests run. It returns nil when c has no images.yaml. It returns an
-// ErrCodeNotFound error when c is in declaredRequiredComponents and has no
-// images.yaml, an ErrCodeInvalidRequest error when the file is invalid, has a
-// template on a manifests entry, has no entry or several entries that apply,
-// or belongs to a Kustomize component, and an ErrCodeInternal error when the
-// recipes directory cannot be opened.
-func readDeclaredImages(repoRoot string, c component, version string, manifestImages []string) ([]bom.DeclaredImage, error) {
+// or, for a manifest component, for the container images c's embedded
+// manifests run, which manifestImages returns. It calls manifestImages only
+// for a manifest component that has the file, so a component with no
+// declarations never needs its manifests to render. It returns nil when c has
+// no images.yaml. It returns an ErrCodeNotFound error when c is in
+// declaredRequiredComponents and has no images.yaml, an ErrCodeInvalidRequest
+// error when the file is invalid, has a template on a manifests entry, has no
+// entry or several entries that apply, or belongs to a Kustomize component,
+// and an ErrCodeInternal error when the recipes directory cannot be opened.
+// It also returns the errors of manifestImages.
+func readDeclaredImages(repoRoot string, c component, version string,
+	manifestImages func() ([]string, error)) ([]bom.DeclaredImage, error) {
+
 	d, found, err := loadDeclaredImages(repoRoot, c.Name)
 	if err != nil {
 		return nil, err
@@ -61,15 +66,21 @@ func readDeclaredImages(repoRoot string, c component, version string, manifestIm
 		}
 		return nil, nil
 	}
-	if err := manifestTemplate(c.Name, d); err != nil {
+	if err = manifestTemplate(c.Name, d); err != nil {
 		return nil, err
+	}
+	var images []string
+	if c.kind() == kindManifest {
+		if images, err = manifestImages(); err != nil {
+			return nil, err
+		}
 	}
 	return d.LaunchedFor(bom.DeployedComponent{
 		Type:           c.kind(),
 		Repository:     c.Helm.DefaultRepository,
 		Chart:          c.effectiveChart(),
 		Version:        version,
-		ManifestImages: manifestImages,
+		ManifestImages: images,
 	})
 }
 
@@ -369,13 +380,18 @@ func manifestRenderInput(repoRoot string, c component) (manifest.RenderInput, er
 	if err != nil {
 		return manifest.RenderInput{}, err
 	}
+	chart := c.effectiveChart()
+	if chart == "" {
+		chart = c.Name
+	}
 	return manifest.RenderInput{
 		ComponentName: c.Name,
 		Namespace:     c.Helm.DefaultNamespace,
 		// The local-format deployers name the chart without its repository
-		// prefix. Flux renders manifests in a generated <name>-pre or
-		// <name>-post chart instead, with that name and the AICR version.
-		ChartName:    path.Base(c.effectiveChart()),
+		// prefix, and a component with no chart by its own name. Flux renders
+		// manifests in a generated <name>-pre or <name>-post chart instead,
+		// with that name and the AICR version.
+		ChartName:    path.Base(chart),
 		ChartVersion: deployer.NormalizeVersionWithDefault(helm.ChartVersion(c.Helm.DefaultRepository, c.Helm.DefaultVersion)),
 		Values:       values,
 	}, nil

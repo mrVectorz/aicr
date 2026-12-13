@@ -362,8 +362,9 @@ func helmChartInput(repoRoot string, c component, values map[string]any) (helm.C
 }
 
 // surveyComponent renders the component's chart (if any) and walks its
-// embedded manifests directory, returning the union of image refs and the
-// images its images.yaml declares. It fails when that file has no entry for
+// embedded manifests directory, returning the union of image refs, the
+// rendered container images of a manifest component with an images.yaml, and
+// the images its images.yaml declares. It fails when that file has no entry for
 // the surveyed version, or, for a manifest component, for an operator image
 // its manifests deploy. It also fails when the chart renders without a
 // warning and a declared template does not resolve to its image or the
@@ -455,14 +456,18 @@ func surveyComponent(
 	}
 
 	var containerImages []string
-	if c.kind() == kindManifest {
-		if containerImages, err = manifestContainerImages(repoRoot, c, manifests); err != nil {
-			return res, err
-		}
-	}
-	declared, err := readDeclaredImages(repoRoot, c, version, containerImages)
+	declared, err := readDeclaredImages(repoRoot, c, version, func() ([]string, error) {
+		var renderErr error
+		containerImages, renderErr = manifestContainerImages(repoRoot, c, manifests)
+		return containerImages, renderErr
+	})
 	if err != nil {
 		return res, err
+	}
+	// A declared operator's image can come only from a value, which the
+	// unrendered scan above cannot see.
+	for _, i := range containerImages {
+		images[i] = struct{}{}
 	}
 	if rendered {
 		if tplErr := verifyTemplates(repoRoot, c, declared, defaultRender, manifests); tplErr != nil {
