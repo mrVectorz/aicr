@@ -140,3 +140,7 @@ supply-chain dashboards without conversion.
   that use `image` as an unrelated scalar field may be flagged.
 - Unrendered Go template directives (`{{ .Values.image }}`) are skipped — they
   appear when the chart's values don't supply a required override.
+- Embedded manifests are scanned unrendered, with each directive replaced by a
+  placeholder. A manifest that does not parse that way, such as one with a
+  directive right after a quoted value, is a warning, which `-strict` fails,
+  even when the manifest renders.

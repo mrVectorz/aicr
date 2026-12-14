@@ -921,7 +921,11 @@ The manifests are rendered first with the component's `values.yaml`, as the
 local-format deployers render them, so an image in a branch those values
 turn off does not count and one a value supplies does. The BOM lists those
 rendered images too, so an operator whose image only a value supplies is in
-it. Only a component with an `images.yaml` needs its manifests to render. An
+it. Only a component with an `images.yaml` needs its manifests to render.
+Every manifest must still parse as YAML with its Helm directives replaced by
+a placeholder, since the BOM's image scan reads it that way and strict `make
+bom-docs` fails when it does not, so a directive that splits a value, such
+as one right after a quoted image, fails even when the manifest renders. An
 overlay's value overrides are not applied, as for a chart's render. A
 reference anywhere else in the manifests, such as one a ConfigMap or an env
 value holds, or a container list in a CustomResourceDefinition's schema
