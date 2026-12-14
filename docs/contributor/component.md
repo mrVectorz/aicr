@@ -963,11 +963,14 @@ The manifests are rendered first with the component's `values.yaml`, as the
 local-format deployers render them, so an image in a branch those values
 turn off does not count and one a value supplies does. The BOM lists those
 rendered images too, so an operator whose image only a value supplies is in
-it. Only a component with an `images.yaml` needs its manifests to render.
-Every manifest must still parse as YAML with its Helm directives replaced by
-a placeholder, since the BOM's image scan reads it that way and strict `make
-bom-docs` fails when it does not, so a directive that splits a value, such
-as one right after a quoted image, fails even when the manifest renders. An
+it. Only a component with an `images.yaml` needs its manifests to render. A
+container image may not depend on `.Chart.Name` or `.Chart.Version`, which
+Flux renders with a generated `<name>-pre` or `<name>-post` chart and the
+AICR version, so it could run another operator there. Every manifest must
+still parse as YAML with its Helm directives replaced by a placeholder,
+since the BOM's image scan reads it that way and strict `make bom-docs`
+fails when it does not, so a directive that splits a value, such as one
+right after a quoted image, fails even when the manifest renders. An
 overlay's value overrides are not applied, as for a chart's render. A
 reference anywhere else in the manifests, such as one a ConfigMap or an env
 value holds, or a container list in a CustomResourceDefinition's schema
@@ -1000,28 +1003,29 @@ source, it extracts the rendered container images of the `manifestFiles` and
 `preManifestFiles` that the registry and each leaf recipe deploy, and of the
 embedded manifests the BOM surveys, and looks each set up the same way. Each
 set renders with the component's `values.yaml` and its deployment's
-namespace. A leaf recipe's value
-overrides are not applied, so a leaf that sets a declared operator's image
-through a value is not checked against its entry. It
-fails when one of them resolves to no entry, when an entry matches none of
-them or only the BOM survey, which also reads files no deployment selects,
-when the file is invalid, when a manifest component deploys a manifest
-from outside its own `manifests` directory, or when a component in
-`launchingComponents` has no file. A pin bump, or a new tag or digest of a
-declared operator, therefore cannot merge until it adds an entry for the new
-pin or image. An operator from another repository fails only when no other
-entry matches, or through the stale entry of the operator it replaced, whose
-message asks for the replacement's entry first. The test checks only that
-the entry exists and parses, not that what it lists matches. `make bom-docs`
-checks which images a `rendered` list names and that each pin pins its own
-image, for each version it surveys. Re-reading the images the operator
-launches, and confirming that no pin path also sets a workload of another
-image, are still done by hand. The entry for the old pin or image goes in
-the same change once nothing deploys it. The test reads the recipes and the
-registry only, and renders no chart. In CI it runs in the `Race + coverage`
-job of the merge gate's `tests` job, which runs for every change outside
-`docs/`, Markdown and `LICENSE`, so a pin bump that touches only `recipes/`
-runs it.
+namespace. A leaf recipe's value overrides are not applied, so a leaf that
+sets a declared operator's image through a value is not checked against its
+entry. It fails when one of them resolves to no entry, when an entry matches
+none of them or only the BOM survey, which also reads files no deployment
+selects, when an entry a deployment matches is one the BOM survey does not,
+such as one only a leaf recipe's namespace selects, so `make bom-docs` would
+omit its launched images, when the file is invalid, when a manifest
+component deploys a manifest from outside its own `manifests` directory, or
+when a component in `launchingComponents` has no file. A pin bump, or a new
+tag or digest of a declared operator, therefore cannot merge until it adds
+an entry for the new pin or image. An operator from another repository fails
+only when no other entry matches, or through the stale entry of the operator
+it replaced, whose message asks for the replacement's entry first. The test
+checks only that the entry exists and parses, not that what it lists
+matches. `make bom-docs` checks which images a `rendered` list names and
+that each pin pins its own image, for each version it surveys. Re-reading
+the images the operator launches, and confirming that no pin path also sets
+a workload of another image, are still done by hand. The entry for the old
+pin or image goes in the same change once nothing deploys it. The test reads
+the recipes and the registry only, and renders no chart. In CI it runs in
+the `Race + coverage` job of the merge gate's `tests` job, which runs for
+every change outside `docs/`, Markdown and `LICENSE`, so a pin bump that
+touches only `recipes/` runs it.
 
 **`aicr mirror list`.** For each component a recipe deploys, `mirror list`
 adds the `launched` images of the entry for the chart repository, chart

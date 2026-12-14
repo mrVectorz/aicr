@@ -423,9 +423,12 @@ func declaredEnabledBy(name string, d *bom.DeclaredImages) error {
 // local-format deployers render it, as bom.ExtractContainerImagesFromYAML
 // returns them. Only a container image the render runs is evidence of the
 // operator a manifests entry keys on, so an image in a branch the values turn
-// off does not count, and one a value supplies does. It returns an
-// ErrCodeInvalidRequest error naming a file that does not render or decode,
-// and the errors of loadBaseValues.
+// off does not count, and one a value supplies does. Flux renders the same
+// manifests in a generated <name>-pre or <name>-post chart with the AICR
+// version, so a file whose container images change with .Chart.Name or
+// .Chart.Version would run another operator there, and is an
+// ErrCodeInvalidRequest error. So is a file that does not render or decode. It
+// also returns the errors of loadBaseValues.
 func manifestContainerImages(repoRoot string, c component, files map[string][]byte) ([]string, error) {
 	if len(files) == 0 {
 		return nil, nil
@@ -434,22 +437,46 @@ func manifestContainerImages(repoRoot string, c component, files map[string][]by
 	if err != nil {
 		return nil, err
 	}
+	probe := input
+	probe.ChartName = input.ChartName + "-pre"
+	probe.ChartVersion = "0.0.0-chart-probe"
 	var out []string
 	for _, p := range slices.Sorted(maps.Keys(files)) {
-		rendered, err := manifest.Render(files[p], input)
+		images, err := renderContainerImages(p, files[p], input)
 		if err != nil {
-			return nil, errors.Wrap(errors.ErrCodeInvalidRequest, "render "+p, err)
+			return nil, err
 		}
-		// text/template prints <no value> for a value the values.yaml leaves
-		// unset, and Helm's engine strips it, so such an image renders empty.
-		rendered = bytes.ReplaceAll(rendered, []byte("<no value>"), nil)
-		images, err := bom.ExtractContainerImagesFromYAML(rendered)
+		probed, err := renderContainerImages(p, files[p], probe)
 		if err != nil {
-			return nil, errors.Wrap(errors.ErrCodeInvalidRequest, "extract container images from "+p, err)
+			return nil, err
+		}
+		if !slices.Equal(images, probed) {
+			return nil, errors.New(errors.ErrCodeInvalidRequest, fmt.Sprintf("component %q: a container image in %s "+
+				"depends on .Chart.Name or .Chart.Version, which Flux renders with another chart name and version, "+
+				"so a manifests entry cannot key on it", c.Name, p))
 		}
 		out = append(out, images...)
 	}
 	return out, nil
+}
+
+// renderContainerImages renders data, the manifest at p, with input and
+// returns its container images as bom.ExtractContainerImagesFromYAML returns
+// them. It returns an ErrCodeInvalidRequest error naming p when the manifest
+// does not render or decode.
+func renderContainerImages(p string, data []byte, input manifest.RenderInput) ([]string, error) {
+	rendered, err := manifest.Render(data, input)
+	if err != nil {
+		return nil, errors.Wrap(errors.ErrCodeInvalidRequest, "render "+p, err)
+	}
+	// text/template prints <no value> for a value the values.yaml leaves
+	// unset, and Helm's engine strips it, so such an image renders empty.
+	rendered = bytes.ReplaceAll(rendered, []byte("<no value>"), nil)
+	images, err := bom.ExtractContainerImagesFromYAML(rendered)
+	if err != nil {
+		return nil, errors.Wrap(errors.ErrCodeInvalidRequest, "extract container images from "+p, err)
+	}
+	return images, nil
 }
 
 // manifestTemplate returns an ErrCodeInvalidRequest error naming the first

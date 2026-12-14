@@ -116,7 +116,9 @@ func addManifestPin(pins map[string]*manifestPin, images []string, by string) {
 //     and make bom-docs agree.
 //   - Each entry must match one of those pins or deployments, so a stale entry
 //     fails. A manifests entry only the BOM survey matches is stale too, since
-//     the survey also reads files no deployment selects.
+//     the survey also reads files no deployment selects. One a deployment
+//     matches but the survey does not fails too, since make bom-docs lists
+//     only what the survey matches.
 //   - Each component in declaredRequiredComponents must keep its file.
 //   - Each file must parse, so an entry with no launched images fails for a
 //     component in bom.LaunchingComponents.
@@ -405,6 +407,9 @@ func declaredProblems(name string, d *bom.DeclaredImages, pins componentPins) []
 		}
 	}
 	deployedManifests, surveyedManifests := sets.New[*bom.DeclaredManifest](), sets.New[*bom.DeclaredManifest]()
+	// surveyed reports whether a BOM survey resolved, the only case in which
+	// an entry it misses is one make bom-docs omits rather than one it fails on.
+	surveyed := false
 	for _, key := range slices.Sorted(maps.Keys(pins.manifests)) {
 		p := pins.manifests[key]
 		entries, err := d.ManifestsFor(p.images)
@@ -412,16 +417,23 @@ func declaredProblems(name string, d *bom.DeclaredImages, pins componentPins) []
 			problems = append(problems, fmt.Sprintf("manifests of %s: %v", strings.Join(sets.List(p.by), ", "), err))
 			continue
 		}
+		surveyed = surveyed || p.by.Has(bomSurvey)
 		if p.by.Clone().Delete(bomSurvey).Len() > 0 {
 			deployedManifests.Insert(entries...)
-		} else {
+		}
+		if p.by.Has(bomSurvey) {
 			surveyedManifests.Insert(entries...)
 		}
 	}
 	for i := range d.Manifests {
 		m := &d.Manifests[i]
 		switch {
+		case deployedManifests.Has(m) && (surveyedManifests.Has(m) || !surveyed):
 		case deployedManifests.Has(m):
+			problems = append(problems, fmt.Sprintf("the recipes/components/%s/%s entry for operator image %s matches "+
+				"a deployment, such as one in a leaf recipe's namespace, that the BOM survey of components/%s/manifests "+
+				"does not match, so make bom-docs omits its launched images", name, bom.DeclaredImagesFile,
+				m.OperatorImage, name))
 		case surveyedManifests.Has(m):
 			problems = append(problems, fmt.Sprintf("the recipes/components/%s/%s entry for operator image %s matches "+
 				"only manifests in components/%s/manifests that neither the registry nor a leaf recipe deploys, so it "+
@@ -550,6 +562,13 @@ manifests:
 			},
 			want: []string{"the recipes/components/op/images.yaml entry for operator image example.com/op/helper:v1 " +
 				"matches only manifests in components/op/manifests that neither the registry nor a leaf recipe deploys"}},
+		{name: "entry a leaf deployment matches but the BOM survey does not", manifestsFile: true,
+			manifests: []manifestPin{
+				{images: []string{"example.com/op/operator:v1"}, by: sets.New("the registry", bomSurvey)},
+				{images: []string{"example.com/op/helper:v1"}, by: sets.New("leaf recipe b")},
+			},
+			want: []string{"the recipes/components/op/images.yaml entry for operator image example.com/op/helper:v1 " +
+				"matches a deployment, such as one in a leaf recipe's namespace, that the BOM survey"}},
 		{name: "BOM survey of the manifests a deployment selects", manifestsFile: true,
 			manifests: []manifestPin{{images: both, by: sets.New("the registry", bomSurvey)}}},
 		{name: "BOM survey that resolves to no entry", manifestsFile: true,

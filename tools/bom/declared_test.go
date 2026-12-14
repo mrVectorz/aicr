@@ -660,12 +660,16 @@ func TestSurveyComponentDeclaredManifestImages(t *testing.T) {
 			manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: op\nspec:\n  template:\n    spec:\n" +
 				"      containers: [{name: op, image: '{{ .Values.op.image }}'}]\n",
 			wantMsg: "no entry for an operator image among the images its manifests deploy, []"},
-		{name: "operator image built from the chart name, which is the component name",
+		{name: "operator image built from the chart name, which Flux renders differently",
 			file: "component: op\nmanifests:\n  - operatorImage: example.com/op/op:1.0.0\n" +
 				"    launched: [{image: docker.io/library/alpine:3.10, source: flag}]\n",
 			manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: op\nspec:\n  template:\n    spec:\n" +
 				"      containers: [{name: op, image: 'example.com/op/{{ .Chart.Name }}:1.0.0'}]\n",
-			want: []string{"docker.io/library/alpine:3.10", "example.com/op/op:1.0.0"}},
+			wantMsg: "a container image in components/op/manifests/op.yaml depends on .Chart.Name or .Chart.Version"},
+		{name: "operator image tagged with the chart version", file: declaredManifestsFixture,
+			manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: op\nspec:\n  template:\n    spec:\n" +
+				"      containers: [{name: op, image: 'example.com/op/operator:{{ .Chart.Version }}'}]\n",
+			wantMsg: "depends on .Chart.Name or .Chart.Version"},
 		{name: "manifest that does not render", file: declaredManifestsFixture, manifest: "{{ fail \"boom\" }}\n",
 			wantMsg: "render components/op/manifests/op.yaml"},
 		{name: "values that do not parse", file: declaredManifestsFixture, values: "a: [b\n",
