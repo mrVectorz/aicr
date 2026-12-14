@@ -34,6 +34,10 @@ import (
 	"aicr.run/pkg/recipe/providertest"
 )
 
+// bomSurvey is the manifestPin.by of the images make bom-docs surveys in a
+// component's manifests directory, which can hold files no deployment selects.
+const bomSurvey = "the BOM survey"
+
 // chartPin is one chart version a component is deployed or surveyed at.
 type chartPin struct {
 	Repository, Chart, Version string
@@ -111,7 +115,8 @@ func addManifestPin(pins map[string]*manifestPin, images []string, by string) {
 //     the embedded manifests the BOM surveys must resolve too, so this test
 //     and make bom-docs agree.
 //   - Each entry must match one of those pins or deployments, so a stale entry
-//     fails.
+//     fails. A manifests entry only the BOM survey matches is stale too, since
+//     the survey also reads files no deployment selects.
 //   - Each component in declaredRequiredComponents must keep its file.
 //   - Each file must parse, so an entry with no launched images fails for a
 //     component in bom.LaunchingComponents.
@@ -191,7 +196,7 @@ func TestDeclaredImagesAnchored(t *testing.T) {
 				t.Errorf("component %q: %v", name, containerErr)
 				continue
 			}
-			addManifestPin(pins.manifests, surveyed, "the BOM survey")
+			addManifestPin(pins.manifests, surveyed, bomSurvey)
 		}
 		for _, problem := range declaredProblems(name, d, pins) {
 			t.Error(problem)
@@ -349,7 +354,7 @@ func declaredProblems(name string, d *bom.DeclaredImages, pins componentPins) []
 				name, bom.DeclaredImagesFile, newChartPin(c.Repository, c.Chart, c.SourceVersion)))
 		}
 	}
-	usedManifests := sets.New[*bom.DeclaredManifest]()
+	deployedManifests, surveyedManifests := sets.New[*bom.DeclaredManifest](), sets.New[*bom.DeclaredManifest]()
 	for _, key := range slices.Sorted(maps.Keys(pins.manifests)) {
 		p := pins.manifests[key]
 		entries, err := d.ManifestsFor(p.images)
@@ -357,10 +362,23 @@ func declaredProblems(name string, d *bom.DeclaredImages, pins componentPins) []
 			problems = append(problems, fmt.Sprintf("manifests of %s: %v", strings.Join(sets.List(p.by), ", "), err))
 			continue
 		}
-		usedManifests.Insert(entries...)
+		if p.by.Clone().Delete(bomSurvey).Len() > 0 {
+			deployedManifests.Insert(entries...)
+		} else {
+			surveyedManifests.Insert(entries...)
+		}
 	}
 	for i := range d.Manifests {
-		if m := &d.Manifests[i]; !usedManifests.Has(m) {
+		m := &d.Manifests[i]
+		switch {
+		case deployedManifests.Has(m):
+		case surveyedManifests.Has(m):
+			problems = append(problems, fmt.Sprintf("the recipes/components/%s/%s entry for operator image %s matches "+
+				"only manifests in components/%s/manifests that neither the registry nor a leaf recipe deploys, so it "+
+				"is stale. If an operator from another repository replaced it, add an entry for that operator's image "+
+				"first. Then delete it, with the manifests nothing deploys",
+				name, bom.DeclaredImagesFile, m.OperatorImage, name))
+		default:
 			problems = append(problems, fmt.Sprintf("the recipes/components/%s/%s entry for operator image %s, which "+
 				"no manifest that the registry, a leaf recipe or the BOM survey reads deploys, is stale. If an operator "+
 				"from another repository replaced it, add an entry for that operator's image first. Then delete it",
@@ -463,10 +481,19 @@ manifests:
 			want: []string{"the recipes/components/op/images.yaml entry for operator image example.com/op/helper:v1, " +
 				"which no manifest that the registry, a leaf recipe or the BOM survey reads deploys, is stale. If an " +
 				"operator from another repository replaced it, add an entry for that operator's image first"}},
+		{name: "entry only the BOM survey matches", manifestsFile: true,
+			manifests: []manifestPin{
+				{images: []string{"example.com/op/operator:v1"}, by: sets.New("the registry")},
+				{images: both, by: sets.New(bomSurvey)},
+			},
+			want: []string{"the recipes/components/op/images.yaml entry for operator image example.com/op/helper:v1 " +
+				"matches only manifests in components/op/manifests that neither the registry nor a leaf recipe deploys"}},
+		{name: "BOM survey of the manifests a deployment selects", manifestsFile: true,
+			manifests: []manifestPin{{images: both, by: sets.New("the registry", bomSurvey)}}},
 		{name: "BOM survey that resolves to no entry", manifestsFile: true,
 			manifests: []manifestPin{
 				{images: both, by: sets.New("the registry")},
-				{images: []string{"example.com/op/helper:v1", "example.com/op/operator:v2"}, by: sets.New("the BOM survey")},
+				{images: []string{"example.com/op/helper:v1", "example.com/op/operator:v2"}, by: sets.New(bomSurvey)},
 			},
 			want: []string{"manifests of the BOM survey: [INVALID_REQUEST] declared images of component " +
 				`"op": no entry for operator image example.com/op/operator:v2`}},

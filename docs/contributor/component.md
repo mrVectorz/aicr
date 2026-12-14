@@ -954,7 +954,8 @@ source, it extracts the rendered container images of the `manifestFiles` and
 `preManifestFiles` that the registry and each leaf recipe deploy, and of the
 embedded manifests the BOM surveys, and looks each set up the same way. It
 fails when one of them resolves to no entry, when an entry matches none of
-them, when the file is invalid, when a manifest component deploys a manifest
+them or only the BOM survey, which also reads files no deployment selects,
+when the file is invalid, when a manifest component deploys a manifest
 from outside its own `manifests` directory, or when a component in
 `launchingComponents` has no file. A pin bump, or a new tag or digest of a
 declared operator, therefore cannot merge until it adds an entry for the new
