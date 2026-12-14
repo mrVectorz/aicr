@@ -901,19 +901,20 @@ charts:
   ```
 
   `make bom-docs` and `TestDeclaredImagesAnchored` look the entries up by
-  the container images the vendored manifests run, as described below. A
-  new tag or digest of a declared operator fails until the file has an
-  entry for it, and so does an operator from another repository when no
-  other entry matches. Beside another declared operator, an operator from
-  another repository passes, and only the stale entry of the one it
-  replaced fails. Add the replacement's entry before deleting the stale
-  one. A manifest component's manifests must lie under
+  the container images the vendored manifests run, as described below. A new
+  tag or digest of a declared operator fails until the file has an entry for
+  it, and so does an operator from another repository when no other entry
+  matches. Beside another declared operator, an operator from another
+  repository passes, and only the stale entry of the one it replaced fails.
+  Add the replacement's entry before deleting the stale one. A manifest
+  component's manifests must lie under
   `recipes/components/<name>/manifests/`, the directory `make bom-docs`
-  surveys. A template resolves only against a chart render, so
-  neither checks one on a `manifests` entry, and both reject one. `aicr
-  mirror list` does not read `manifests` entries yet and fails on a file
-  that has them, so `TestDeclaredImagesAnchored` reports such a file too.
-  Reading them there follows in
+  surveys, and the component needs a registry entry, since `make bom-docs`
+  surveys only registry components. A template resolves only against a chart
+  render, so neither checks one on a `manifests` entry, and both reject one.
+  `aicr mirror list` does not read `manifests` entries yet and fails on a
+  file that has them, so `TestDeclaredImagesAnchored` reports such a file
+  too. Reading them there follows in
   [#3659](https://github.com/NVIDIA/aicr/issues/3659).
 - The file is parsed fail-closed. An unknown key, a second YAML document,
   a `component` other than the directory name, both `charts` and
@@ -998,7 +999,8 @@ surveys, the way the BOM does. For a component with no chart or Kustomize
 source, it extracts the rendered container images of the `manifestFiles` and
 `preManifestFiles` that the registry and each leaf recipe deploy, and of the
 embedded manifests the BOM surveys, and looks each set up the same way. Each
-set renders with the component's `values.yaml`. A leaf recipe's value
+set renders with the component's `values.yaml` and its deployment's
+namespace. A leaf recipe's value
 overrides are not applied, so a leaf that sets a declared operator's image
 through a value is not checked against its entry. It
 fails when one of them resolves to no entry, when an entry matches none of

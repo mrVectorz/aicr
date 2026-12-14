@@ -124,7 +124,8 @@ func addManifestPin(pins map[string]*manifestPin, images []string, by string) {
 //     no file, and no manifests entry may have a template, as make bom-docs
 //     requires.
 //   - No file may have manifests entries yet, since aicr mirror list does not
-//     read them.
+//     read them. A component with manifests entries needs a registry entry,
+//     since make bom-docs surveys only registry components.
 func TestDeclaredImagesAnchored(t *testing.T) {
 	ctx := t.Context()
 	repoRoot := filepath.Join("..", "..")
@@ -196,7 +197,8 @@ type anchorInputs struct {
 // its manifest deployments and, for a registry entry with no chart or
 // Kustomize source, the BOM survey of its manifests directory, each warning
 // of that survey, and an error that stops the check. A file with manifests
-// entries is also a problem, since aicr mirror list fails on it.
+// entries is also a problem, since aicr mirror list fails on it, and so is one
+// on a component with no registry entry, which make bom-docs never surveys.
 func componentProblems(ctx context.Context, in anchorInputs, name string) []string {
 	d, _, err := loadDeclaredImages(in.repoRoot, name)
 	if err != nil {
@@ -211,6 +213,12 @@ func componentProblems(ctx context.Context, in anchorInputs, name string) []stri
 	var c *component
 	if rc, ok := in.byName[name]; ok {
 		c = &rc
+	}
+	if c == nil && d != nil && len(d.Manifests) > 0 {
+		problems = append(problems, fmt.Sprintf("component %q has manifests entries in recipes/components/%s/%s "+
+			"but no recipes/registry.yaml entry, and make bom-docs surveys only registry components, so its "+
+			"operator's launched images would miss the BOM. Add a registry entry with no Helm chart or Kustomize "+
+			"source", name, name, bom.DeclaredImagesFile))
 	}
 	pins := chartPins(name, c, in.variants, in.leaves)
 	if pins.manifests, err = manifestPins(ctx, in.dp, in.repoRoot, c, in.registryConfig(name), in.leaves, name); err != nil {
@@ -238,8 +246,9 @@ func componentProblems(ctx context.Context, in anchorInputs, name string) []stri
 // of cfg, its registry entry, when non-nil, and that of each leaf recipe that
 // enables it, each with no Helm chart or Kustomize source and at least one
 // manifestFiles or preManifestFiles entry, keyed by the container images its
-// manifests run, rendered with the component's values.yaml under repoRoot as
-// manifestContainerImages renders them. c is its registry entry in the BOM's
+// manifests run, rendered with the component's values.yaml under repoRoot and
+// the deployment's own namespace, as manifestContainerImages renders them. A
+// leaf recipe's value overrides are not applied. c is its registry entry in the BOM's
 // form, or nil when the registry has none. It returns an error when a
 // manifest lies outside components/<name>/manifests, the directory make
 // bom-docs surveys, or cannot be read, rendered or decoded.
@@ -276,7 +285,13 @@ func manifestPins(
 			}
 			contents[p] = data
 		}
-		images, err := manifestContainerImages(repoRoot, comp, contents)
+		// The bundler renders .Release.Namespace from the deployment's own
+		// namespace, which a leaf recipe can set apart from the registry's.
+		rendered := comp
+		if ref.Namespace != "" {
+			rendered.Helm.DefaultNamespace = ref.Namespace
+		}
+		images, err := manifestContainerImages(repoRoot, rendered, contents)
 		if err != nil {
 			return err
 		}
@@ -687,11 +702,12 @@ func TestManifestPins(t *testing.T) {
 			"      containers:\n      - name: c\n        image: %s\n", image)
 	}
 	dp := providertest.NewMap(map[string][]byte{
-		"components/op/manifests/operator.yaml": deployment("example.com/op/operator:v1"),
-		"components/op/manifests/helper.yaml":   deployment("example.com/op/helper:v1"),
-		"components/op/manifests/next.yaml":     deployment("example.com/op/operator:v2"),
-		"components/op/manifests/crd.yaml":      []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n"),
-		"components/op/manifests/bad.yaml":      []byte("image: [unclosed\n"),
+		"components/op/manifests/operator.yaml":   deployment("example.com/op/operator:v1"),
+		"components/op/manifests/helper.yaml":     deployment("example.com/op/helper:v1"),
+		"components/op/manifests/next.yaml":       deployment("example.com/op/operator:v2"),
+		"components/op/manifests/crd.yaml":        []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n"),
+		"components/op/manifests/bad.yaml":        []byte("image: [unclosed\n"),
+		"components/op/manifests/namespaced.yaml": deployment("example.com/{{ .Release.Namespace }}/operator:v1"),
 		"components/op/manifests/templated.yaml": []byte("apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n" +
 			"    spec:\n      containers:\n{{- if .Values.op.legacy }}\n      - name: c\n" +
 			"        image: example.com/op/operator:v1\n{{- else }}\n      - name: c\n" +
@@ -742,6 +758,10 @@ func TestManifestPins(t *testing.T) {
 		{name: "manifest path that leaves the manifests directory", leaves: []recipe.ResolvedLeaf{
 			leaf("m", manifestRef([]string{"components/op/manifests/../../shared/operator.yaml"}, nil, nil))},
 			wantCode: errors.ErrCodeInvalidRequest},
+		{name: "image rendered with the leaf's own namespace", leaves: []recipe.ResolvedLeaf{
+			leaf("n", recipe.ComponentRef{Name: "op", Type: recipe.ComponentTypeHelm, Namespace: "team-a",
+				ManifestFiles: []string{"components/op/manifests/namespaced.yaml"}})},
+			want: map[string][]string{"example.com/team-a/operator:v1": {"leaf recipe n"}}},
 		{name: "image in a branch the values turn off, and one a value supplies", leaves: []recipe.ResolvedLeaf{
 			leaf("t", manifestRef([]string{"components/op/manifests/templated.yaml"}, nil, nil))},
 			want: map[string][]string{"example.com/new/operator:v2": {"leaf recipe t"}}},
@@ -843,8 +863,9 @@ func TestComponentProblems(t *testing.T) {
 			leaves: []recipe.ResolvedLeaf{{Entry: recipe.CatalogEntry{Name: "l"}, Result: &recipe.RecipeResult{
 				ComponentRefs: []recipe.ComponentRef{{Name: "op", Type: recipe.ComponentTypeHelm,
 					ManifestFiles: []string{"components/op/manifests/leaf.yaml"}}}}}},
-			want: []string{mirrorProblem, `manifests of leaf recipe l: [INVALID_REQUEST] declared images of component ` +
-				`"op": no entry for operator image example.com/op/operator:v2`,
+			want: []string{mirrorProblem, "but no recipes/registry.yaml entry, and make bom-docs surveys only registry components",
+				`manifests of leaf recipe l: [INVALID_REQUEST] declared images of component ` +
+					`"op": no entry for operator image example.com/op/operator:v2`,
 				"entry for operator image example.com/op/operator:v1, which no manifest"}},
 	}
 	for _, tt := range tests {
