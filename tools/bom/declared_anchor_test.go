@@ -70,9 +70,9 @@ type componentPins struct {
 	registryKustomize bool
 }
 
-// manifestPin is a sorted, de-duplicated set of images that manifests deploy,
-// as bom.ExtractImageSetFromYAML returns them, with what deploys or surveys
-// them.
+// manifestPin is a sorted, de-duplicated set of the container images that
+// manifests run, as manifestContainerImages returns them, with what deploys or
+// surveys them.
 type manifestPin struct {
 	images []string
 	by     sets.Set[string]
@@ -123,6 +123,8 @@ func addManifestPin(pins map[string]*manifestPin, images []string, by string) {
 //   - A component whose registry entry deploys a Kustomize source must have
 //     no file, and no manifests entry may have a template, as make bom-docs
 //     requires.
+//   - No file may have manifests entries yet, since aicr mirror list does not
+//     read them.
 func TestDeclaredImagesAnchored(t *testing.T) {
 	ctx := t.Context()
 	repoRoot := filepath.Join("..", "..")
@@ -166,42 +168,70 @@ func TestDeclaredImagesAnchored(t *testing.T) {
 		names.Insert(filepath.Base(filepath.Dir(f)))
 	}
 
-	byName := indexComponentsByName(reg.Components)
+	in := anchorInputs{repoRoot: repoRoot, dp: dp, byName: indexComponentsByName(reg.Components),
+		registryConfig: recipeReg.Get, variants: variants, leaves: leaves, driverTargets: driverTargets}
 	for _, name := range sets.List(names) {
-		d, _, err := loadDeclaredImages(repoRoot, name)
-		if err != nil {
-			t.Errorf("component %q: %v", name, err)
-			continue
-		}
-		var c *component
-		if rc, ok := byName[name]; ok {
-			c = &rc
-		}
-		pins := chartPins(name, c, variants, leaves)
-		if pins.manifests, err = manifestPins(ctx, dp, repoRoot, c, recipeReg.Get(name), leaves, name); err != nil {
-			t.Errorf("component %q: %v", name, err)
-			continue
-		}
-		if c != nil && c.kind() == kindManifest {
-			_, warnings, files, surveyErr := embeddedManifestImages(repoRoot, name, driverTargets)
-			if surveyErr != nil {
-				t.Errorf("component %q: %v", name, surveyErr)
-				continue
-			}
-			for _, w := range warnings {
-				t.Errorf("component %q: the BOM survey of its manifests warns, so make bom-docs fails: %s", name, w)
-			}
-			surveyed, containerErr := manifestContainerImages(repoRoot, *c, files)
-			if containerErr != nil {
-				t.Errorf("component %q: %v", name, containerErr)
-				continue
-			}
-			addManifestPin(pins.manifests, surveyed, bomSurvey)
-		}
-		for _, problem := range declaredProblems(name, d, pins) {
+		for _, problem := range componentProblems(ctx, in, name) {
 			t.Error(problem)
 		}
 	}
+}
+
+// anchorInputs holds what componentProblems reads besides a component's name:
+// the repository root, the recipe data, the registry in the BOM's form and as
+// recipe.ComponentConfig, the BOM variants, the resolved leaf recipes, and the
+// driver targets the BOM survey qualifies driver images for.
+type anchorInputs struct {
+	repoRoot       string
+	dp             recipe.DataProvider
+	byName         map[string]component
+	registryConfig func(name string) *recipe.ComponentConfig
+	variants       []bom.VariantResult
+	leaves         []recipe.ResolvedLeaf
+	driverTargets  catalogDriverTargets
+}
+
+// componentProblems returns the problems TestDeclaredImagesAnchored reports
+// for the named component: those of declaredProblems against its chart pins,
+// its manifest deployments and, for a registry entry with no chart or
+// Kustomize source, the BOM survey of its manifests directory, each warning
+// of that survey, and an error that stops the check. A file with manifests
+// entries is also a problem, since aicr mirror list fails on it.
+func componentProblems(ctx context.Context, in anchorInputs, name string) []string {
+	d, _, err := loadDeclaredImages(in.repoRoot, name)
+	if err != nil {
+		return []string{fmt.Sprintf("component %q: %v", name, err)}
+	}
+	var problems []string
+	if d != nil && len(d.Manifests) > 0 {
+		problems = append(problems, fmt.Sprintf("component %q has manifests entries in recipes/components/%s/%s, "+
+			"which aicr mirror list does not read yet, so it fails for every recipe that deploys the component",
+			name, name, bom.DeclaredImagesFile))
+	}
+	var c *component
+	if rc, ok := in.byName[name]; ok {
+		c = &rc
+	}
+	pins := chartPins(name, c, in.variants, in.leaves)
+	if pins.manifests, err = manifestPins(ctx, in.dp, in.repoRoot, c, in.registryConfig(name), in.leaves, name); err != nil {
+		return append(problems, fmt.Sprintf("component %q: %v", name, err))
+	}
+	if c != nil && c.kind() == kindManifest {
+		_, warnings, files, surveyErr := embeddedManifestImages(in.repoRoot, name, in.driverTargets)
+		if surveyErr != nil {
+			return append(problems, fmt.Sprintf("component %q: %v", name, surveyErr))
+		}
+		for _, w := range warnings {
+			problems = append(problems, fmt.Sprintf(
+				"component %q: the BOM survey of its manifests warns, so make bom-docs fails: %s", name, w))
+		}
+		surveyed, containerErr := manifestContainerImages(in.repoRoot, *c, files)
+		if containerErr != nil {
+			return append(problems, fmt.Sprintf("component %q: %v", name, containerErr))
+		}
+		addManifestPin(pins.manifests, surveyed, bomSurvey)
+	}
+	return append(problems, declaredProblems(name, d, pins)...)
 }
 
 // manifestPins returns the manifest deployments of the named component: that
@@ -765,4 +795,81 @@ func pinLists(m map[chartPin]sets.Set[string]) map[chartPin][]string {
 		out[p] = sets.List(by)
 	}
 	return out
+}
+
+func TestComponentProblems(t *testing.T) {
+	deployment := func(image string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n" +
+			"      containers:\n      - name: c\n        image: " + image + "\n"
+	}
+	entry := func(operator string) string {
+		return "  - operatorImage: " + operator + "\n    launched: [{image: docker.io/library/alpine:3.10, source: flag}]\n"
+	}
+	const mirrorProblem = `component "op" has manifests entries in recipes/components/op/images.yaml, which aicr ` +
+		"mirror list does not read yet"
+	registered := &component{Name: "op"}
+	deploys := &recipe.ComponentConfig{Name: "op", ManifestFiles: []string{"components/op/manifests/operator.yaml"}}
+
+	tests := []struct {
+		name   string
+		files  map[string]string // recipes tree
+		c      *component        // registry entry in the BOM's form, nil when absent
+		cfg    *recipe.ComponentConfig
+		leaves []recipe.ResolvedLeaf
+		want   []string // substrings, one per problem, in order
+	}{
+		{name: "survey file that does not parse", c: registered, cfg: deploys,
+			files: map[string]string{
+				"components/op/images.yaml":             "component: op\nmanifests:\n" + entry("example.com/op/operator:v1"),
+				"components/op/manifests/operator.yaml": deployment("example.com/op/operator:v1"),
+				"components/op/manifests/bad.yaml":      "a: [b\n",
+			},
+			want: []string{mirrorProblem, "the BOM survey of its manifests warns, so make bom-docs fails",
+				"extract container images from components/op/manifests/bad.yaml"}},
+		{name: "entry only the BOM survey matches", c: registered, cfg: deploys,
+			files: map[string]string{
+				"components/op/images.yaml": "component: op\nmanifests:\n" + entry("example.com/op/operator:v1") +
+					entry("example.com/op/helper:v1"),
+				"components/op/manifests/operator.yaml":   deployment("example.com/op/operator:v1"),
+				"components/op/manifests/unselected.yaml": deployment("example.com/op/helper:v1"),
+			},
+			want: []string{mirrorProblem, "entry for operator image example.com/op/helper:v1 matches only manifests in " +
+				"components/op/manifests that neither the registry nor a leaf recipe deploys"}},
+		{name: "leaf manifest deployment of an undeclared operator tag",
+			files: map[string]string{
+				"components/op/images.yaml":         "component: op\nmanifests:\n" + entry("example.com/op/operator:v1"),
+				"components/op/manifests/leaf.yaml": deployment("example.com/op/operator:v2"),
+			},
+			leaves: []recipe.ResolvedLeaf{{Entry: recipe.CatalogEntry{Name: "l"}, Result: &recipe.RecipeResult{
+				ComponentRefs: []recipe.ComponentRef{{Name: "op", Type: recipe.ComponentTypeHelm,
+					ManifestFiles: []string{"components/op/manifests/leaf.yaml"}}}}}},
+			want: []string{mirrorProblem, `manifests of leaf recipe l: [INVALID_REQUEST] declared images of component ` +
+				`"op": no entry for operator image example.com/op/operator:v2`,
+				"entry for operator image example.com/op/operator:v1, which no manifest"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			contents := map[string][]byte{}
+			for p, data := range tt.files {
+				contents[p] = []byte(data)
+			}
+			byName := map[string]component{}
+			if tt.c != nil {
+				byName["op"] = *tt.c
+			}
+			in := anchorInputs{repoRoot: writeRecipeTree(t, tt.files), dp: providertest.NewMap(contents),
+				byName:         byName,
+				registryConfig: func(string) *recipe.ComponentConfig { return tt.cfg },
+				leaves:         tt.leaves}
+			got := componentProblems(t.Context(), in, "op")
+			if len(got) != len(tt.want) {
+				t.Fatalf("componentProblems() = %q, want %d problems containing %q", got, len(tt.want), tt.want)
+			}
+			for i, want := range tt.want {
+				if !strings.Contains(got[i], want) {
+					t.Errorf("componentProblems()[%d] = %q, want it to contain %q", i, got[i], want)
+				}
+			}
+		})
+	}
 }

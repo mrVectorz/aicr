@@ -1853,6 +1853,16 @@ spec:
       - {name: shadow, image: acme/operator}
       - {name: empty, image: ""}
 `, want: []string{"acme/operator", "docker.io/acme/operator:1.0.0"}},
+		{name: "unmatched directive and padded image", data: `kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+      - name: op
+        image: example.com/op/operator:{{ .Values.tag
+      - name: helper
+        image: " example.com/op/helper:1.0.0 "
+`, want: []string{"example.com/op/helper:1.0.0"}},
 		{name: "no workload", data: "kind: ConfigMap\ndata: {a: b}\n"},
 		{name: "document that does not decode", data: "a: [b", wantCode: errors.ErrCodeInvalidRequest},
 	}

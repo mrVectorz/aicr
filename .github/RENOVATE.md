@@ -109,7 +109,9 @@ for any `rendered` list, which images the chart renders by tag and every
 values path that renders each, and update that file. The same holds for a
 `kubernetes` manager PR that changes the tag or digest of an operator image
 in `recipes/components/<name>/manifests/` that a `manifests` entry of that
-file names as its `operatorImage`. `TestDeclaredImagesAnchored` fails
+file names as its `operatorImage`, and for a `helm-values` manager PR that
+changes the value in `recipes/components/<name>/values.yaml` those
+manifests render that image from. `TestDeclaredImagesAnchored` fails
 `make test` until the file has an entry for the new version or operator
 image, but it checks only that the entry exists and parses, not that what it
 lists matches. `make bom-docs` checks which images a `rendered` list names

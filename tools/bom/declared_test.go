@@ -650,6 +650,10 @@ func TestSurveyComponentDeclaredManifestImages(t *testing.T) {
 				"        image: {{ .Values.op.image }}\n{{- end }}\n",
 			want: []string{"docker.io/library/alpine:3.10", "example.com/op/operator:0.9.0", "example.com/op/operator:1.0.0"}},
 		{name: "manifest that does not render, with no images.yaml", manifest: "{{ fail \"boom\" }}\n"},
+		{name: "operator image from a value the values.yaml leaves unset", file: declaredManifestsFixture,
+			manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: op\nspec:\n  template:\n    spec:\n" +
+				"      containers: [{name: op, image: '{{ .Values.op.image }}'}]\n",
+			wantMsg: "no entry for an operator image among the images its manifests deploy, []"},
 		{name: "operator image built from the chart name, which is the component name",
 			file: "component: op\nmanifests:\n  - operatorImage: example.com/op/op:1.0.0\n" +
 				"    launched: [{image: docker.io/library/alpine:3.10, source: flag}]\n",

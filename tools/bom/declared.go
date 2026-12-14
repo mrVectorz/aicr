@@ -437,6 +437,9 @@ func manifestContainerImages(repoRoot string, c component, files map[string][]by
 		if err != nil {
 			return nil, errors.Wrap(errors.ErrCodeInvalidRequest, "render "+p, err)
 		}
+		// text/template prints <no value> for a value the values.yaml leaves
+		// unset, and Helm's engine strips it, so such an image renders empty.
+		rendered = bytes.ReplaceAll(rendered, []byte("<no value>"), nil)
 		images, err := bom.ExtractContainerImagesFromYAML(rendered)
 		if err != nil {
 			return nil, errors.Wrap(errors.ErrCodeInvalidRequest, "extract container images from "+p, err)
