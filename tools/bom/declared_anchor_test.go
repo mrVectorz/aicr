@@ -311,14 +311,19 @@ func chartPins(name string, c *component, variants []bom.VariantResult, leaves [
 // as deployed. A nil d is a missing file, which is a problem, since only a
 // component in declaredRequiredComponents is checked without one. A file on a
 // component the registry deploys from a Kustomize source is the only problem
-// reported for it, since make bom-docs rejects the file outright. A template
-// on a manifests entry is a problem, as make bom-docs reports it.
+// reported for it, since make bom-docs rejects the file outright. So is any
+// other file with an image that has enabledBy, which make bom-docs rejects
+// too. A template on a manifests entry is a problem, as make bom-docs reports
+// it.
 func declaredProblems(name string, d *bom.DeclaredImages, pins componentPins) []string {
 	if d == nil {
 		return []string{missingDeclaredImages(name).Error()}
 	}
 	if pins.registryKustomize {
 		_, err := d.LaunchedFor(bom.DeployedComponent{Type: kindKustomize})
+		return []string{err.Error()}
+	}
+	if err := declaredEnabledBy(name, d); err != nil {
 		return []string{err.Error()}
 	}
 	var problems []string
@@ -415,6 +420,17 @@ charts:
     sourceVersion: 0.9.0
     launched: [{image: "example.com/op/initc:0.9.0", source: env}]
 `)
+	gated := parse(`component: op
+charts:
+  - repository: oci://example.com/charts
+    chart: op
+    sourceVersion: 1.0.0
+    launched: [{image: "example.com/op/initc:1.0.0", source: env}]
+  - repository: oci://example.com/charts
+    chart: op
+    sourceVersion: 0.9.0
+    rendered: [{image: "example.com/op/cache:0.9.0", enabledBy: cache.enabled, pins: [{tag: cache.image.tag}]}]
+`)
 	manifestsFile := parse(`component: op
 manifests:
   - operatorImage: example.com/op/operator:v1
@@ -447,6 +463,7 @@ manifests:
 		manifestsFile bool // the file has the manifests entries, not the charts entries
 		kustomize     bool // the registry deploys the component from a Kustomize source
 		templated     bool // the file has a manifests entry with a template
+		gated         bool // the file has a rendered image with enabledBy
 		deployed      map[chartPin][]string
 		surveyed      map[chartPin][]string
 		manifests     []manifestPin
@@ -533,6 +550,11 @@ manifests:
 			manifests: []manifestPin{{images: []string{"example.com/op/operator:v1"}, by: sets.New("the registry")}},
 			want: []string{`component "op": launched image docker.io/library/alpine:3.10 of the ` +
 				"recipes/components/op/images.yaml entry for operator image example.com/op/operator:v1 has a template"}},
+		{name: "enabledBy on a component whose pins all have an entry", gated: true,
+			deployed: map[chartPin][]string{current: {"the registry"}},
+			surveyed: map[chartPin][]string{previous: {"overlay-b"}},
+			want: []string{`component "op" gates image example.com/op/cache:0.9.0 with enabledBy in ` +
+				`recipes/components/op/images.yaml, which neither make bom-docs nor TestDeclaredImagesAnchored reads yet`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -542,6 +564,9 @@ manifests:
 			}
 			if tt.templated {
 				file = templated
+			}
+			if tt.gated {
+				file = gated
 			}
 			if tt.missing {
 				file = nil

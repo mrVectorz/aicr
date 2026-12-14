@@ -49,9 +49,10 @@ var declaredRequiredComponents = sets.New(bom.LaunchingComponents()...)
 // declarations never needs its manifests to render. It returns nil when c has
 // no images.yaml. It returns an ErrCodeNotFound error when c is in
 // declaredRequiredComponents and has no images.yaml, an ErrCodeInvalidRequest
-// error when the file is invalid, has a template on a manifests entry, has no
-// entry or several entries that apply, or belongs to a Kustomize component,
-// and an ErrCodeInternal error when the recipes directory cannot be opened.
+// error when the file is invalid, has a template on a manifests entry or an
+// image with enabledBy, has no entry or several entries that apply, or belongs
+// to a Kustomize component, and an ErrCodeInternal error when the recipes
+// directory cannot be opened.
 // It also returns the errors of manifestImages.
 func readDeclaredImages(repoRoot string, c component, version string,
 	manifestImages func() ([]string, error)) ([]bom.DeclaredImage, error) {
@@ -67,6 +68,9 @@ func readDeclaredImages(repoRoot string, c component, version string,
 		return nil, nil
 	}
 	if err = manifestTemplate(c.Name, d); err != nil {
+		return nil, err
+	}
+	if err = declaredEnabledBy(c.Name, d); err != nil {
 		return nil, err
 	}
 	var images []string
@@ -395,6 +399,20 @@ func manifestRenderInput(repoRoot string, c component) (manifest.RenderInput, er
 		ChartVersion: deployer.NormalizeVersionWithDefault(helm.ChartVersion(c.Helm.DefaultRepository, c.Helm.DefaultVersion)),
 		Values:       values,
 	}, nil
+}
+
+// declaredEnabledBy returns the ErrCodeInvalidRequest error for d, the
+// images.yaml of the named component, when bom.DeclaredImages.GatedImage
+// finds an image with enabledBy, and nil otherwise.
+func declaredEnabledBy(name string, d *bom.DeclaredImages) error {
+	image, ok := d.GatedImage()
+	if !ok {
+		return nil
+	}
+	return errors.NewWithContext(errors.ErrCodeInvalidRequest, fmt.Sprintf(
+		"component %q gates image %s with enabledBy in recipes/components/%s/%s, which neither make "+
+			"bom-docs nor TestDeclaredImagesAnchored reads yet", name, image, name, bom.DeclaredImagesFile),
+		map[string]any{componentContextKey: name})
 }
 
 // manifestContainerImages returns the container images of files, the contents
