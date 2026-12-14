@@ -210,6 +210,12 @@ func TestReadDeclaredImages(t *testing.T) {
 				`recipes/components/op/images.yaml, which neither make bom-docs nor TestDeclaredImagesAnchored reads yet`,
 		},
 		{
+			name:     "kustomize component with an enabledBy image reports the Kustomize source first",
+			root:     func(t *testing.T) string { return declaredTree(t, declaredEnabledByFixture) },
+			comp:     component{Name: "op", Kustomize: kustCfg{DefaultSource: "https://github.com/example/op"}},
+			wantCode: errors.ErrCodeInvalidRequest, wantMsg: "which does not support a Kustomize source",
+		},
+		{
 			name:     "kustomize component with a file",
 			root:     func(t *testing.T) string { return declaredTree(t, declaredFixture("op")) },
 			comp:     component{Name: "op", Kustomize: kustCfg{DefaultSource: "https://github.com/example/op"}},

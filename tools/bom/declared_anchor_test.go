@@ -595,6 +595,8 @@ manifests:
 			manifests: []manifestPin{{images: []string{"example.com/op/operator:v1"}, by: sets.New("the registry")}},
 			want: []string{`component "op": launched image docker.io/library/alpine:3.10 of the ` +
 				"recipes/components/op/images.yaml entry for operator image example.com/op/operator:v1 has a template"}},
+		{name: "enabledBy on a component the registry deploys from a Kustomize source", gated: true, kustomize: true,
+			want: []string{`component "op" declares images in images.yaml, which does not support a Kustomize source`}},
 		{name: "enabledBy on a component whose pins all have an entry", gated: true,
 			deployed: map[chartPin][]string{current: {"the registry"}},
 			surveyed: map[chartPin][]string{previous: {"overlay-b"}},
@@ -855,6 +857,24 @@ func TestComponentProblems(t *testing.T) {
 			},
 			want: []string{mirrorProblem, "entry for operator image example.com/op/helper:v1 matches only manifests in " +
 				"components/op/manifests that neither the registry nor a leaf recipe deploys"}},
+		{name: "leaf manifest outside the component's manifests directory", c: registered,
+			files: map[string]string{
+				"components/op/images.yaml":                 "component: op\nmanifests:\n" + entry("example.com/op/operator:v1"),
+				"components/shared/manifests/operator.yaml": deployment("example.com/op/operator:v1"),
+			},
+			leaves: []recipe.ResolvedLeaf{{Entry: recipe.CatalogEntry{Name: "l"}, Result: &recipe.RecipeResult{
+				ComponentRefs: []recipe.ComponentRef{{Name: "op", Type: recipe.ComponentTypeHelm,
+					ManifestFiles: []string{"components/shared/manifests/operator.yaml"}}}}}},
+			want: []string{mirrorProblem, `component "op": [INVALID_REQUEST] leaf recipe l deploys manifest ` +
+				"components/shared/manifests/operator.yaml of component \"op\" from outside components/op/manifests/"}},
+		{name: "invalid image descriptor in the surveyed manifests", c: registered, cfg: deploys,
+			files: map[string]string{
+				"components/op/images.yaml":             "component: op\nmanifests:\n" + entry("example.com/op/operator:v1"),
+				"components/op/manifests/operator.yaml": deployment("example.com/op/operator:v1"),
+				"components/op/manifests/bad.yaml":      "kind: Pod\nspec:\n  image: {repository: \"\", tag: \"1.0\"}\n",
+			},
+			want: []string{mirrorProblem, `component "op": [INVALID_REQUEST] invalid structured image descriptor in ` +
+				`component "op" manifest`}},
 		{name: "leaf manifest deployment of an undeclared operator tag",
 			files: map[string]string{
 				"components/op/images.yaml":         "component: op\nmanifests:\n" + entry("example.com/op/operator:v1"),

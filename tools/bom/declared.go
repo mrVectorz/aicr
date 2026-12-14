@@ -67,10 +67,13 @@ func readDeclaredImages(repoRoot string, c component, version string,
 		}
 		return nil, nil
 	}
-	if err = manifestTemplate(c.Name, d); err != nil {
-		return nil, err
+	if c.kind() == kindKustomize {
+		return d.LaunchedFor(bom.DeployedComponent{Type: kindKustomize})
 	}
 	if err = declaredEnabledBy(c.Name, d); err != nil {
+		return nil, err
+	}
+	if err = manifestTemplate(c.Name, d); err != nil {
 		return nil, err
 	}
 	var images []string
